@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
+import 'leaflet.heat';
 import { motion } from 'framer-motion';
 import { CrowdDataPoint, DensityLevel } from '@/types/crowd';
 
@@ -39,7 +40,7 @@ const getDensityColor = (intensity: number): string => {
 export const Map: React.FC<MapProps> = ({ data, loading }) => {
   const mapRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
-  const markersRef = useRef<L.CircleMarker[]>([]);
+  const heatmapLayerRef = useRef<L.HeatLayer | null>(null);
   const [mapLoaded, setMapLoaded] = useState(false);
 
   // Initialize map
@@ -47,7 +48,7 @@ export const Map: React.FC<MapProps> = ({ data, loading }) => {
     if (!mapRef.current || mapInstanceRef.current) return;
 
     const map = L.map(mapRef.current, {
-      center: [28.6129, 77.2295], // India Gate, New Delhi
+      center: [13.1251, 77.5906], // Bengaluru area coordinates
       zoom: 14,
       zoomControl: false, // We'll add custom zoom controls
       attributionControl: false,
@@ -83,8 +84,8 @@ export const Map: React.FC<MapProps> = ({ data, loading }) => {
             map.setView([latitude, longitude], 16);
           },
           () => {
-            // Fallback to India Gate, New Delhi
-            map.setView([28.6129, 77.2295], 14);
+            // Fallback to Bengaluru area
+            map.setView([13.1251, 77.5906], 14);
           }
         );
       }
@@ -98,48 +99,89 @@ export const Map: React.FC<MapProps> = ({ data, loading }) => {
     };
   }, []);
 
-  // Update markers when data changes
+  // Update heatmap when data changes
   useEffect(() => {
     if (!mapInstanceRef.current || !mapLoaded) return;
 
     const map = mapInstanceRef.current;
 
-    // Clear existing markers
-    markersRef.current.forEach(marker => {
-      map.removeLayer(marker);
-    });
-    markersRef.current = [];
+    // Remove existing heatmap layer
+    if (heatmapLayerRef.current) {
+      map.removeLayer(heatmapLayerRef.current);
+    }
 
-    // Add new markers
-    data.forEach((point) => {
-      const intensity = Math.max(0, Math.min(1, point.intensity));
-      const radius = 20 + (intensity * 30);
-      const color = getDensityColor(intensity);
-      const level = getDensityLevel(intensity);
-      
-      const marker = L.circleMarker([point.lat, point.lng], {
-        radius,
-        fillColor: color,
-        color: color,
-        weight: 2,
-        opacity: 0.8,
-        fillOpacity: 0.6,
-        className: `crowd-marker density-${level} ${level === 'critical' ? 'density-pulse' : ''}`,
+    if (data.length > 0) {
+      // Expand each point into a small Gaussian-like kernel to spread coverage
+      // Offsets are in degrees (~0.001 deg ≈ 111m lat). We keep them small to avoid distortion.
+      const kernelOffsets: Array<{ dLat: number; dLng: number; weight: number }> = [
+        { dLat: 0.0000, dLng: 0.0000, weight: 1.00 },
+        { dLat: 0.0005, dLng: 0.0000, weight: 0.50 },
+        { dLat: -0.0005, dLng: 0.0000, weight: 0.50 },
+        { dLat: 0.0000, dLng: 0.0005, weight: 0.50 },
+        { dLat: 0.0000, dLng: -0.0005, weight: 0.50 },
+      ];
+
+      // Convert data to heatmap format with smoothing kernel: [lat, lng, intensity]
+      const heatmapData: [number, number, number][] = [];
+      data.forEach((point) => {
+        const base = Math.max(0, Math.min(1, point.intensity));
+        kernelOffsets.forEach(({ dLat, dLng, weight }) => {
+          heatmapData.push([
+            point.lat + dLat,
+            point.lng + dLng,
+            // Slightly scale down intensity overall for a less intense look
+            Math.max(0, Math.min(1, base * weight * 0.7))
+          ]);
+        });
       });
 
-      // Add popup with location info
-      const percentage = Math.round(intensity * 100);
-      marker.bindPopup(`
-        <div class="text-center">
-          <h3 class="font-semibold text-base mb-1">${point.location}</h3>
-          <p class="text-sm text-muted-foreground">Crowd Level: <span class="font-medium">${percentage}%</span></p>
-          <div class="mt-2 w-4 h-4 rounded-full mx-auto" style="background-color: ${color}"></div>
-        </div>
-      `);
+      // Create heatmap layer with larger radius and higher blur for smoother look
+      const heatmapLayer = (L as any).heatLayer(heatmapData, {
+        radius: 30,           // Smaller radius for a tighter footprint
+        blur: 20,             // Reduced blur to avoid over-spread
+        maxZoom: 17,          // Maximum zoom level
+        max: 1.0,             // Maximum intensity value
+        minOpacity: 0.5,      // A bit higher to keep spots readable without overwhelming
+        gradient: {           // Smooth multi-stop gradient
+          0.0: '#2b6cb0',     // Deep blue
+          0.15: '#4299e1',    // Blue
+          0.35: '#48bb78',    // Green
+          0.55: '#f6e05e',    // Yellow
+          0.75: '#ed8936',    // Orange
+          1.0: '#e53e3e'      // Red
+        }
+      });
 
-      marker.addTo(map);
-      markersRef.current.push(marker);
-    });
+      heatmapLayer.addTo(map);
+      heatmapLayerRef.current = heatmapLayer;
+
+      // Add individual markers for popup information
+      data.forEach((point) => {
+        const intensity = Math.max(0, Math.min(1, point.intensity));
+        const color = getDensityColor(intensity);
+        const level = getDensityLevel(intensity);
+        
+        // Create invisible markers for popups
+        const marker = L.circleMarker([point.lat, point.lng], {
+          radius: 0, // Invisible
+          opacity: 0,
+          fillOpacity: 0,
+          className: `heatmap-popup-trigger density-${level}`,
+        });
+
+        // Add popup with location info
+        const percentage = Math.round(intensity * 100);
+        marker.bindPopup(`
+          <div class="text-center">
+            <h3 class="font-semibold text-base mb-1">${point.location}</h3>
+            <p class="text-sm text-muted-foreground">Crowd Level: <span class="font-medium">${percentage}%</span></p>
+            <div class="mt-2 w-4 h-4 rounded-full mx-auto" style="background-color: ${color}"></div>
+          </div>
+        `);
+
+        marker.addTo(map);
+      });
+    }
   }, [data, mapLoaded]);
 
   return (

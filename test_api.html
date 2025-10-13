@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>API Test</title>
+</head>
+<body>
+    <h1>API Connection Test</h1>
+    <div id="result">Loading...</div>
+    
+    <script>
+        fetch('http://localhost:8000/api/crowd-data/')
+            .then(response => {
+                console.log('Response status:', response.status);
+                console.log('Response headers:', response.headers);
+                return response.json();
+            })
+            .then(data => {
+                console.log('API Response:', data);
+                document.getElementById('result').innerHTML = 
+                    `<p>✅ API Connected Successfully!</p>
+                     <p>Data points: ${data.data.length}</p>
+                     <p>Source: ${data.source}</p>
+                     <pre>${JSON.stringify(data.data[0], null, 2)}</pre>`;
+            })
+            .catch(error => {
+                console.error('API Error:', error);
+                document.getElementById('result').innerHTML = 
+                    `<p>❌ API Connection Failed</p>
+                     <p>Error: ${error.message}</p>`;
+            });
+    </script>
+</body>
+</html>
